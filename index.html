@@ -655,7 +655,7 @@
 /* =====================================================================
    CONFIGURAÇÃO — mesmo projeto Supabase do SIGECON (gestão de frota)
    ===================================================================== */
-const CONFIG = { VERSAO_APP: '3.18.0', DIAS_HISTORICO: 45, ASSINA_AQUI_SO_ADMIN: false };   // 3.12: operador assina no celular do apontador (liberado para todos os apontadores)
+const CONFIG = { VERSAO_APP: '3.19.0', DIAS_HISTORICO: 45, ASSINA_AQUI_SO_ADMIN: false };   // 3.12: operador assina no celular do apontador (liberado para todos os apontadores)
 // Guardado antes de o Supabase ler (e limpar) o endereço do link de recuperação
 const ENDERECO_INICIAL = location.hash + ' ' + location.search;
 const SUPABASE_URL = 'https://adfrybyxcamkuyewzyns.supabase.co';
@@ -863,11 +863,12 @@ const Repo = {
         assinaturas_anuladas: Array.isArray(a.anuladas) ? a.anuladas : (r.assinaturas_anuladas||[]),
         historico: Array.isArray(a.historico) ? a.historico : (r.historico||[]),
         editado_escritorio: a.editado_escritorio || e, status_medicao: row.status_medicao || 'nao_medido',
+        aguardando_assinatura: !!(a.editado_escritorio || e).aguardando_assinatura && !a.operador && !a.apontador,   // 3.19
         fluxo:'no_sistema', conflito:false, erro_envio:null, bloqueado_envio:false, mensagem:'' });
       await this.salvar(r, ehApontador());   // apontador leva a versão do escritório para os outros celulares
       n++;
     }
-    if (n) toast(n>1 ? n+' dias foram editados no escritório' : 'Um dia foi editado no escritório', 'sucesso');
+    if (n) toast(n>1 ? n+' dias foram atualizados pelo escritório' : 'Um dia foi atualizado pelo escritório', 'sucesso');
     return n;
   },
 
@@ -1321,7 +1322,7 @@ function editavel(r){ return r && r.fluxo==='rascunho' && r.responsavel_id===ses
 function precisaDeMim(r){
   if (travado(r)) return false;
   if (ehOperador()) return r.operador_usuario_id===sessao.id && (r.fluxo==='aguardando_operador' || r.fluxo==='devolvido');
-  return r.fluxo==='aguardando_apontador' || (r.fluxo==='contestado') || (r.fluxo==='pronto' && r.conflito);
+  return r.fluxo==='aguardando_apontador' || (r.fluxo==='contestado') || (r.fluxo==='pronto' && r.conflito) || (r.fluxo==='no_sistema' && !!r.aguardando_assinatura);
 }
 function seloRdo(r){
   if (travado(r)) return '<span class="selo selo-neutro">🔒 Medido</span>';
@@ -2737,7 +2738,7 @@ function blocoAssinatura(papel, a){
   return `<div class="assinante"><div class="assinante-nome">${esc(a.nome)} <small>${papel}${a.matricula?', '+esc(a.matricula):''}${a.metodo==='assinatura_salva_e_selfie'?' · assinatura salva + selfie':''}${a.capturado_por_nome?' · confirmou no celular de '+esc(a.capturado_por_nome):''}${a.empresa?' · '+esc(a.empresa):''}</small></div>
     <div class="selfie-linha">${foto}<div class="assin-img" style="flex:1;min-width:0"><img src="${a.imagem}" alt="Assinatura de ${esc(a.nome)}"/></div></div>
     <div class="trilha">${esc(fmtHoraCompleta(a.em))} · local: ${gps} · ${esc(a.aparelho?.descricao||'')}<br/>Código <span class="codigo">${esc(a.codigo)}</span>
-    <span class="integridade" data-hash="${esc(a.hash)}"><span class="spinner"></span></span></div></div>`;
+    ${a.origem==='escritorio' ? '<span class="card-sub"> · assinado no Gestão de Frota (escritório)</span>' : `<span class="integridade" data-hash="${esc(a.hash)}"><span class="spinner"></span></span>`}</div></div>`;
 }
 function painelLancamento(){
   const r = rdo, a = r.assinaturas || {};
@@ -2749,7 +2750,10 @@ function painelLancamento(){
   else if (r.fluxo==='aguardando_apontador' && !op) banner = `<div class="banner-info"><b>Enviado por ${esc(a.operador?.nome||r.operador)}</b><br/>Confira e assine pra levar ao sistema, ou devolva pra correção.</div>`;
   else if (r.fluxo==='aguardando_operador' && op) banner = `<div class="banner-info"><b>${esc(a.apontador?.nome||'O apontador')} lançou este dia pra você</b><br/>Confira. Se estiver certo, assine. Se não, conteste explicando o que está errado.</div>`;
   else if (r.fluxo==='rascunho') banner = `<div class="banner-trava"><b>Em correção</b>${esc(r.criado_por_id===r.responsavel_id?r.criado_por:'Outro usuário')} está corrigindo este lançamento.</div>`;
-  if (r.editado_escritorio && !a.operador && !a.apontador) banner += `<div class="banner-info"><b>✏️ Editado no escritório por ${esc(r.editado_escritorio.por||'—')} em ${esc(fmtHoraCompleta(r.editado_escritorio.em))}</b><br/>As assinaturas deste dia foram anuladas.${(r.editado_escritorio.mudancas||[]).length ? ' O que mudou: '+r.editado_escritorio.mudancas.map(esc).join('; ')+'.' : ''}</div>`;
+  // 3.19: dia editado no escritório (Gestão de Frota)
+  const ee = r.editado_escritorio, mudEe = ee && (ee.mudancas||[]).length ? ' O que mudou: '+ee.mudancas.map(esc).join('; ')+'.' : '';
+  if (ee && !ee.restaurado && r.aguardando_assinatura && !a.operador && !a.apontador) banner += `<div class="banner-info"><b>✏️ Editado no escritório por ${esc(ee.por||'—')} em ${esc(fmtHoraCompleta(ee.em))}</b><br/>${op ? 'O apontador vai conferir e assinar de novo.' : 'Confira os dados e assine de novo (botão Conferir e assinar).'}${mudEe}</div>`;
+  else if (ee && !ee.restaurado && a.apontador?.origem==='escritorio') banner += `<div class="banner-info"><b>✏️ Editado e assinado no escritório por ${esc(a.apontador.nome||ee.por||'—')}</b><br/>${esc(fmtHoraCompleta(a.apontador.em||ee.em))}.${mudEe}</div>`;
   if (r.erro_envio) banner += `<div class="banner-duplicado"><b>${r.conflito||r.bloqueado_envio?'Não foi possível enviar':'Ainda não foi enviado'}</b><br/>${esc(r.erro_envio)}</div>`;
 
   let assin = '';
@@ -2773,7 +2777,7 @@ function painelLancamento(){
     botoes.push(`<button class="btn btn-secundario" onclick="contestar()">Contestar</button>`);
     botoes.push(`<button class="btn" onclick="confirmar()">Confirmar e assinar</button>`);
   } else if (podeCorrigir) {
-    botoes.push(`<button class="btn btn-secundario" onclick="corrigir()">Corrigir</button>`);
+    botoes.push(!op && r.aguardando_assinatura ? `<button class="btn" onclick="corrigir()">Conferir e assinar</button>` : `<button class="btn btn-secundario" onclick="corrigir()">Corrigir</button>`);
   }
   if (r.fluxo!=='rascunho' && botoes.length<3) botoes.push(`<button class="btn ${botoes.length?'btn-secundario':''}" onclick="imprimirFicha(rdo)" aria-label="Imprimir ficha">🖨️${botoes.length?'':' Imprimir ficha'}</button>`);
   const dicaVer = `<div class="dica-ver">Toque em <b>Dia</b>, <b>Horas</b> ou <b>Extras</b> lá em cima pra ver os detalhes.</div>`;
@@ -2878,15 +2882,18 @@ async function corrigir(){
       renderRdo(); toast('Este dia já entrou numa medição e não pode mais ser corrigido.', 'erro'); return;
     }
   }
-  if (!confirm(noSistema ? 'Este lançamento já está no sistema. Corrigir anula as assinaturas; depois de assinado de novo, a versão corrigida substitui a do sistema. Continuar?'
+  const doEscritorio = !!rdo.aguardando_assinatura;   // 3.19: editado no escritório, aguardando nova assinatura
+  if (!confirm(doEscritorio ? 'O escritório editou este dia. Confira os dados (pode corrigir) e assine de novo. Continuar?'
+             : noSistema ? 'Este lançamento já está no sistema. Corrigir anula as assinaturas; depois de assinado de novo, a versão corrigida substitui a do sistema. Continuar?'
                          : 'Corrigir anula as assinaturas, que vão precisar ser feitas de novo. Continuar?')) return;
+  if (doEscritorio) { rdo.aguardando_assinatura = false; if (rdo.editado_escritorio) rdo.editado_escritorio = Object.assign({}, rdo.editado_escritorio, { aguardando_assinatura:false }); }
   if (rdo.assinaturas) { rdo.assinaturas_anuladas = rdo.assinaturas_anuladas || []; rdo.assinaturas_anuladas.push(Object.assign({}, rdo.assinaturas, { anulada_em:new Date().toISOString(), anulada_por:sessao.nome })); }
   rdo.assinaturas = null; rdo.fluxo = 'rascunho'; rdo.responsavel_id = sessao.id; rdo.conflito = false; rdo.bloqueado_envio = false; rdo.erro_envio = null;
   if (ehOperador()) rdo.operador_usuario_id = sessao.id;
-  registrar(rdo, 'iniciou correção');
+  registrar(rdo, doEscritorio ? 'conferindo a edição do escritório' : 'iniciou correção');
   await Repo.salvar(rdo); Sinc.rodar(true);
   passoMax = 4; irPasso(rdo.fluxo==='rascunho' ? 2 : 4);
-  toast('Assinaturas anuladas. Corrija e assine de novo.');
+  toast(doEscritorio ? 'Confira e assine de novo.' : 'Assinaturas anuladas. Corrija e assine de novo.');
 }
 
 /* ===================================================================== */
