@@ -655,7 +655,7 @@
 /* =====================================================================
    CONFIGURAÇÃO — mesmo projeto Supabase do SIGECON (gestão de frota)
    ===================================================================== */
-const CONFIG = { VERSAO_APP: '3.17.0', DIAS_HISTORICO: 45, ASSINA_AQUI_SO_ADMIN: false };   // 3.12: operador assina no celular do apontador (liberado para todos os apontadores)
+const CONFIG = { VERSAO_APP: '3.18.0', DIAS_HISTORICO: 45, ASSINA_AQUI_SO_ADMIN: false };   // 3.12: operador assina no celular do apontador (liberado para todos os apontadores)
 // Guardado antes de o Supabase ler (e limpar) o endereço do link de recuperação
 const ENDERECO_INICIAL = location.hash + ' ' + location.search;
 const SUPABASE_URL = 'https://adfrybyxcamkuyewzyns.supabase.co';
@@ -821,7 +821,7 @@ const Repo = {
     let data;
     if (ehOperador()) data = (await this.catalogoDoOperador()).rdo;
     else {
-      const r = await sb.from('frota_rdo').select('id,obra_id,equipamento_id,data,horimetro_final,medidor_unidade,status_medicao')
+      const r = await sb.from('frota_rdo').select('id,obra_id,equipamento_id,data,horimetro_final,medidor_unidade,status_medicao,esc:assinaturas->editado_escritorio')
         .gte('data', hojeISO(-CONFIG.DIAS_HISTORICO)).order('data', { ascending:false }).limit(5000);
       if (r.error) throw r.error; data = r.data;
     }
@@ -832,6 +832,43 @@ const Repo = {
       const sv = r.frota_rdo_id!=null && this.servidor.find(x=>x.id===r.frota_rdo_id);
       if (sv && (sv.status_medicao||'nao_medido')!==(r.status_medicao||'nao_medido')) { r.status_medicao = sv.status_medicao||'nao_medido'; await this.salvar(r, false); }
     }
+    await this.puxarEdicoesEscritorio().catch(()=>0);
+  },
+
+  // 3.18: dia editado no escritório (Gestão de Frota): o celular passa a mostrar a versão do sistema.
+  // As assinaturas daquele dia foram anuladas lá; o apontador pode corrigir e assinar de novo, se precisar.
+  async puxarEdicoesEscritorio(){
+    const desde = hojeISO(-CONFIG.DIAS_HISTORICO);
+    const locais = this._rdos.filter(r=>r.frota_rdo_id!=null && r.data>=desde && r.fluxo!=='cancelado' && (r.fluxo==='no_sistema' || r.conflito));
+    if (!locais.length) return 0;
+    const esc = {};
+    if (ehOperador()) {
+      const eqs = [...new Set(locais.map(r=>r.equipamento_id))];
+      const { data, error } = await sb.from('frota_rdo').select('id,esc:assinaturas->editado_escritorio').in('equipamento_id', eqs).gte('data', desde);
+      if (error) return 0;
+      (data||[]).forEach(x=>{ if (x.esc) esc[String(x.id)] = x.esc; });
+    } else this.servidor.forEach(x=>{ if (x.esc) esc[String(x.id)] = x.esc; });
+    let n = 0;
+    for (const r of locais) {
+      const e = esc[String(r.frota_rdo_id)];
+      if (!e || e.em===r.editado_escritorio?.em) continue;
+      const { data:row, error } = await sb.from('frota_rdo').select('*').eq('id', r.frota_rdo_id).maybeSingle();
+      if (error || !row) continue;
+      const a = row.assinaturas || {};
+      Object.assign(r, {
+        obra_id:row.obra_id, operador:row.operador||'', matricula:row.matricula||'',
+        horimetro_inicial:row.horimetro_inicial, horimetro_final:row.horimetro_final, medidor_unidade:row.medidor_unidade||r.medidor_unidade,
+        ocorrencia_geral:row.ocorrencia_geral||'', grade:row.grade||{}, manutencoes:row.manutencoes||[], abastecimentos:row.abastecimentos||[],
+        assinaturas: (a.operador||a.apontador||a.recusa_operador) ? { operador:a.operador||null, apontador:a.apontador||null, recusa_operador:a.recusa_operador||null } : null,
+        assinaturas_anuladas: Array.isArray(a.anuladas) ? a.anuladas : (r.assinaturas_anuladas||[]),
+        historico: Array.isArray(a.historico) ? a.historico : (r.historico||[]),
+        editado_escritorio: a.editado_escritorio || e, status_medicao: row.status_medicao || 'nao_medido',
+        fluxo:'no_sistema', conflito:false, erro_envio:null, bloqueado_envio:false, mensagem:'' });
+      await this.salvar(r, ehApontador());   // apontador leva a versão do escritório para os outros celulares
+      n++;
+    }
+    if (n) toast(n>1 ? n+' dias foram editados no escritório' : 'Um dia foi editado no escritório', 'sucesso');
+    return n;
   },
 
   // Lançamento que o escritório apagou no SIGECON: some do celular e libera o dia
@@ -1011,7 +1048,7 @@ const Sinc = {
     finally {
       this.rodando = false;
       if (telaAtiva()==='tela-home') renderHome();
-      else if (telaAtiva()==='tela-rdo' && rdo) { const atual = Repo.rdo(rdo.id); if (atual && !atual._pendente && atual.atualizado_em!==rdo.atualizado_em && !editavel(rdo)) { rdo = JSON.parse(JSON.stringify(atual)); renderRdo(); } }
+      else if (telaAtiva()==='tela-rdo' && rdo) { const atual = Repo.rdo(rdo.id); if (atual && (atual.editado_escritorio?.em!==rdo.editado_escritorio?.em || (!atual._pendente && atual.atualizado_em!==rdo.atualizado_em)) && !editavel(rdo)) { rdo = JSON.parse(JSON.stringify(atual)); renderRdo(); } }
       renderStatus();
     }
   },
@@ -1032,7 +1069,7 @@ async function enviarParaFrotaRdo(r){
     medidor_unidade: r.medidor_unidade || unidMedidor(Repo.equipamento(r.equipamento_id)),   // 3.15: 'h' ou 'km', gravado junto com a leitura
     ocorrencia_geral:r.ocorrencia_geral||null,
     grade:r.grade, manutencoes:r.manutencoes, abastecimentos:r.abastecimentos,
-    assinaturas: Object.assign({ app_id:r.id, origem:'app-campo', versao_app:CONFIG.VERSAO_APP }, r.assinaturas, { anuladas:r.assinaturas_anuladas||[], historico:r.historico||[] }),
+    assinaturas: Object.assign({ app_id:r.id, origem:'app-campo', versao_app:CONFIG.VERSAO_APP }, r.assinaturas, { anuladas:r.assinaturas_anuladas||[], historico:r.historico||[] }, r.editado_escritorio ? { editado_escritorio:r.editado_escritorio } : {}),
   };
   const { data:existente, error:e1 } = await sb.from('frota_rdo').select('id,status_medicao,assinaturas').eq('equipamento_id',r.equipamento_id).eq('data',r.data).maybeSingle();
   if (e1) throw e1;
@@ -1041,6 +1078,9 @@ async function enviarParaFrotaRdo(r){
     const ehNosso = existente.id===r.frota_rdo_id || existente.assinaturas?.app_id===r.id;
     if (!ehNosso) throw { conflito:true, message:'Já existe lançamento dessa máquina nesse dia no sistema, feito pelo escritório.' };
     if (existente.status_medicao && existente.status_medicao!=='nao_medido') throw { conflito:true, message:'Esse dia já entrou numa medição no sistema e não pode mais ser alterado.' };
+    // 3.18: o escritório editou esse dia depois da versão que está no celular: vale a do escritório
+    const escSv = existente.assinaturas?.editado_escritorio;
+    if (escSv && escSv.em!==r.editado_escritorio?.em) throw { conflito:true, message:'O escritório editou esse dia em '+fmtHoraCompleta(escSv.em)+'. O app vai trazer a versão do sistema.' };
     id = existente.id;
     payload.editado_por = sessao.id; payload.editado_em = new Date().toISOString();
     const { error } = await sb.from('frota_rdo').update(payload).eq('id', id);
@@ -2709,6 +2749,7 @@ function painelLancamento(){
   else if (r.fluxo==='aguardando_apontador' && !op) banner = `<div class="banner-info"><b>Enviado por ${esc(a.operador?.nome||r.operador)}</b><br/>Confira e assine pra levar ao sistema, ou devolva pra correção.</div>`;
   else if (r.fluxo==='aguardando_operador' && op) banner = `<div class="banner-info"><b>${esc(a.apontador?.nome||'O apontador')} lançou este dia pra você</b><br/>Confira. Se estiver certo, assine. Se não, conteste explicando o que está errado.</div>`;
   else if (r.fluxo==='rascunho') banner = `<div class="banner-trava"><b>Em correção</b>${esc(r.criado_por_id===r.responsavel_id?r.criado_por:'Outro usuário')} está corrigindo este lançamento.</div>`;
+  if (r.editado_escritorio && !a.operador && !a.apontador) banner += `<div class="banner-info"><b>✏️ Editado no escritório por ${esc(r.editado_escritorio.por||'—')} em ${esc(fmtHoraCompleta(r.editado_escritorio.em))}</b><br/>As assinaturas deste dia foram anuladas.${(r.editado_escritorio.mudancas||[]).length ? ' O que mudou: '+r.editado_escritorio.mudancas.map(esc).join('; ')+'.' : ''}</div>`;
   if (r.erro_envio) banner += `<div class="banner-duplicado"><b>${r.conflito||r.bloqueado_envio?'Não foi possível enviar':'Ainda não foi enviado'}</b><br/>${esc(r.erro_envio)}</div>`;
 
   let assin = '';
