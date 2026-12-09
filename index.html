@@ -509,9 +509,8 @@
   #impressao .page + .page{page-break-before:always;break-before:page;}
   #impressao .tg.resumo td,#impressao .tg.resumo th{font-size:9px;padding:3px 4px;}
   #impressao .tg.resumo tr.lin-fds td{background:#f0f0f0!important;}
-  #impressao .tg.resumo tr.lin-feriado td{background:#ede7fb!important;}
-  #impressao .fer-nome{font-size:7.5px;font-weight:bold;color:#5b3fa8;line-height:1.1;margin-top:1px;white-space:normal;}
-  #impressao .leg-dias{display:flex;gap:14px;font-size:9px;padding:2px 2px 0;color:#444;}
+  #impressao .leg-bloco{break-inside:avoid;page-break-inside:avoid;}
+  #impressao .leg-dias{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:9px;padding:2px 2px 0;color:#444;}
   #impressao .leg-dias i{display:inline-block;width:12px;height:9px;border:1px solid #bbb;margin-right:4px;vertical-align:middle;}
   #impressao .tg tfoot td{background:#eee;border-top:1.5px solid #999;font-size:9.5px;}
   #impressao .tg .c{text-align:center;}
@@ -662,7 +661,7 @@
 /* =====================================================================
    CONFIGURAÇÃO — mesmo projeto Supabase do SIGECON (gestão de frota)
    ===================================================================== */
-const CONFIG = { VERSAO_APP: '3.22.0', DIAS_HISTORICO: 45, ASSINA_AQUI_SO_ADMIN: false };   // 3.12: operador assina no celular do apontador (liberado para todos os apontadores)
+const CONFIG = { VERSAO_APP: '3.23.0', DIAS_HISTORICO: 45, ASSINA_AQUI_SO_ADMIN: false };   // 3.12: operador assina no celular do apontador (liberado para todos os apontadores)
 // ══ 09/12: calendário da obra (feriados + dias de trabalho) · mesmo código no app de campo, Gestão de Frota e Medições ══
 // Feriados nacionais calculados aqui (fixos + Sexta-feira Santa). Estaduais e municipais: tabela obra_feriados.
 // Sábado e domingo sem apontamento são folga: o feriado só pesa de segunda a sexta (sábado só conta se tiver apontamento, e aí vale o lançado).
@@ -3092,6 +3091,12 @@ async function htmlResumoPeriodo(regs, equipId, ini, fim, comFichas){
     if (fn) faltamFer.push(dm+' ('+fn+')'); else if (fdsDe(iso)) faltamFds.push(dm); else faltam.push(dm);
   }
   const totalDias = regs.length + faltam.length + faltamFer.length + faltamFds.length;
+  // 3.23: todos os feriados do período (com ou sem lançamento) listados na legenda
+  const ferPeriodo = [];
+  for (let d = new Date(ini+'T12:00:00'); d <= new Date(fim+'T12:00:00'); d.setDate(d.getDate()+1)) {
+    const iso = d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+    const fn = ferDe(iso); if (fn) ferPeriodo.push(iso.slice(8)+'/'+iso.slice(5,7)+': '+fn);
+  }
   const hash = await sha256(JSON.stringify(regs.map(r=>[r.frota_rdo_id, r.data, resumoGrade(r.grade).ativ, r.horimetro_inicial, r.horimetro_final, r.assinaturas?.operador?.codigo||'', r.assinaturas?.apontador?.codigo||''])));
   const codigo = codigoCurto(hash);
   const P = (v)=>`<div class="pr">${esc(v==null||v===''?'—':v)}</div>`;
@@ -3110,16 +3115,18 @@ async function htmlResumoPeriodo(regs, equipId, ini, fim, comFichas){
       <div class="idc"><span class="lbl">Dias lançados</span>${P(regs.length+' de '+totalDias)}</div></div></div>
     <div class="sec">2. Dias do período</div>
     <table class="tg resumo"><thead><tr><th>Dia</th><th>Operador</th><th class="n">${rotuloMedidor(e)}</th><th class="n">${ehKm(e)?'Km':'Horas hor.'}</th><th class="n">Em ativ.</th><th>Fora de atividade</th><th class="n">Acrésc.</th><th class="n">Desc.</th><th class="c">Oper.</th><th class="c">Apont.</th></tr></thead>
-    <tbody>${linhas.map(l=>{ const fn = ferDe(l.r.data); return `<tr class="${fn ? 'lin-feriado' : (fdsDe(l.r.data) ? 'lin-fds' : '')}"><td style="white-space:nowrap">${fmtDataCurta(l.r.data).slice(0,5)} ${semana(l.r.data)}${fn ? `<div class="fer-nome">Feriado: ${esc(fn)}</div>` : ''}</td><td>${esc(l.r.operador||'—')}</td>
+    <tbody>${linhas.map(l=>{ const fn = ferDe(l.r.data); return `<tr class="${(fn || fdsDe(l.r.data)) ? 'lin-fds' : ''}"><td style="white-space:nowrap">${fmtDataCurta(l.r.data).slice(0,5)} ${semana(l.r.data)}</td><td>${esc(l.r.operador||'—')}</td>
       <td class="n" style="white-space:nowrap">${fmtNum(l.r.horimetro_inicial)} → ${fmtNum(l.r.horimetro_final)}</td><td class="n">${l.delta!=null?fmtNum(l.delta):'—'}</td>
       <td class="n"><b>${l.g.ativ}h</b></td><td>${esc(parada(l.g))}</td><td class="n">${l.acr?fmtR$(l.acr):'—'}</td><td class="n">${l.des?fmtR$(l.des):'—'}</td>
       <td class="c">${l.op}</td><td class="c">${l.ap}</td></tr>`; }).join('')}</tbody>
     <tfoot><tr><td colspan="3"><b>Totais</b></td><td class="n"><b>${fmtNum(tot.delta)}</b></td><td class="n"><b>${tot.ativ}h</b></td><td>${tot.apont-tot.ativ}h fora de atividade</td><td class="n"><b>${fmtR$(tot.acr)}</b></td><td class="n"><b>${fmtR$(tot.des)}</b></td><td colspan="2"></td></tr></tfoot></table>
     <div class="tl-leg" style="margin-top:4px">${Object.entries(tot.ev).sort((a,b)=>b[1]-a[1]).map(([n,h])=>`<span><i style="background:${corEvento(n)}"></i>${esc(n)}: ${h}h</span>`).join('')}</div>
-    <div class="leg-dias"><span><i style="background:#f0f0f0"></i>Sábado e domingo</span><span><i style="background:#ede7fb"></i>Feriado (calendário da obra)</span></div>
+    <div class="leg-bloco">
+    <div class="leg-dias"><span><i style="background:#f0f0f0"></i>Sábado, domingo e feriado</span>${ferPeriodo.length ? `<span><b>Feriados no período:</b> ${esc(ferPeriodo.join('; '))}.</span>` : ''}</div>
     ${faltam.length ? `<div class="nada" style="padding:2px 2px 0">Dias úteis sem lançamento: ${faltam.join(', ')}</div>` : ''}
     ${faltamFer.length ? `<div class="nada" style="padding:2px 2px 0">Feriados sem lançamento: ${esc(faltamFer.join(', '))}</div>` : ''}
     ${faltamFds.length ? `<div class="nada" style="padding:2px 2px 0">Sábados e domingos sem lançamento (folga): ${faltamFds.join(', ')}</div>` : ''}
+    </div>
     <div class="sec">3. Termo de conferência</div>
     <div class="termo">Declaramos que conferimos os registros de operação do equipamento acima no período de <b>${fmtDataCurta(ini)}</b> a <b>${fmtDataCurta(fim)}</b>, que somam <b>${tot.ativ} horas em atividade</b> e <b>${tot.apont-tot.ativ} horas fora de atividade</b> em ${regs.length} ${regs.length===1?'dia lançado':'dias lançados'}${comFichas?', conforme as fichas diárias anexas':''}.</div>
     <div class="sigs">
