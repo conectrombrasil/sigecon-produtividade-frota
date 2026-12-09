@@ -545,6 +545,8 @@
   .s-medido{background:rgba(138,165,190,.14) !important;border-color:var(--border2) !important;font-size:12px !important;}
   .s-falta{background:transparent !important;border:1.5px dashed rgba(224,168,48,.55) !important;}
   .s-futuro{background:transparent !important;border-color:transparent !important;cursor:default !important;}
+  .s-feriado{background:rgba(167,139,250,.14) !important;border-color:rgba(167,139,250,.5) !important;color:#A78BFA !important;font-size:12px !important;}
+  .s-folga{background:transparent !important;border:1px solid var(--border) !important;opacity:.55;}
   .sem-cel{position:relative;}
   .s-acao::after{content:'';position:absolute;top:-4px;right:-4px;width:12px;height:12px;border-radius:50%;background:var(--orange);border:2px solid var(--navy2);}
   .sem-resumo{font-size:13px;color:var(--text2);margin:12px 2px 8px;}
@@ -655,7 +657,34 @@
 /* =====================================================================
    CONFIGURAÇÃO — mesmo projeto Supabase do SIGECON (gestão de frota)
    ===================================================================== */
-const CONFIG = { VERSAO_APP: '3.19.0', DIAS_HISTORICO: 45, ASSINA_AQUI_SO_ADMIN: false };   // 3.12: operador assina no celular do apontador (liberado para todos os apontadores)
+const CONFIG = { VERSAO_APP: '3.21.0', DIAS_HISTORICO: 45, ASSINA_AQUI_SO_ADMIN: false };   // 3.12: operador assina no celular do apontador (liberado para todos os apontadores)
+// ══ 09/12: calendário da obra (feriados + dias de trabalho) · mesmo código no app de campo, Gestão de Frota e Medições ══
+// Feriados nacionais calculados aqui (fixos + Sexta-feira Santa). Estaduais e municipais: tabela obra_feriados.
+// Sábado e domingo sem apontamento são folga: o feriado só pesa de segunda a sexta (sábado só conta se tiver apontamento, e aí vale o lançado).
+function sgPascoa(a){ const b=a%19,c=Math.floor(a/100),d=a%100,e=Math.floor(c/4),f=c%4,g=Math.floor((c+8)/25),h=Math.floor((c-g+1)/3),i=(19*b+c-e-h+15)%30,k=Math.floor(d/4),l=d%4,m=(32+2*f+2*k-i-l)%7,n=Math.floor((b+11*i+22*m)/451),mes=Math.floor((i+m-7*n+114)/31),dia=((i+m-7*n+114)%31)+1; return a+'-'+String(mes).padStart(2,'0')+'-'+String(dia).padStart(2,'0'); }
+function sgSomaDiasISO(iso, n){ const d = new Date(iso+'T12:00:00'); d.setDate(d.getDate()+n); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
+function sgFeriadosNacionais(ano){
+  ano = Number(ano); const p = sgPascoa(ano);
+  return [[ano+'-01-01','Confraternização Universal'],[sgSomaDiasISO(p,-2),'Sexta-feira Santa'],[ano+'-04-21','Tiradentes'],[ano+'-05-01','Dia do Trabalho'],
+    [ano+'-09-07','Independência do Brasil'],[ano+'-10-12','Nossa Senhora Aparecida'],[ano+'-11-02','Finados'],[ano+'-11-15','Proclamação da República'],
+    [ano+'-11-20','Dia da Consciência Negra'],[ano+'-12-25','Natal']].map(([data, nome]) => ({ data, nome, nacional: true }));
+}
+// cal = { feriados: { obra_id: { 'aaaa-mm-dd': nome } } }
+function sgDiaObra(cal, obraId, data){
+  const nac = sgFeriadosNacionais(+String(data).slice(0,4)).find(f => f.data === data);
+  const loc = obraId && cal && cal.feriados && cal.feriados[obraId] ? cal.feriados[obraId][data] : null;
+  const dow = new Date(data+'T12:00:00').getDay();
+  return { feriado: loc || (nac ? nac.nome : null), util: dow !== 0 && dow !== 6 };
+}
+async function sgCarregarCalendario(obraIds){
+  const ids = [...new Set((obraIds || []).filter(Boolean).map(String))], cal = { feriados: {} };
+  if (!ids.length) return cal;
+  try {
+    const f = await sb.from('obra_feriados').select('obra_id,data,nome').in('obra_id', ids);
+    (f.data || []).forEach(x => { (cal.feriados[x.obra_id] = cal.feriados[x.obra_id] || {})[x.data] = x.nome; });
+  } catch (e) { }
+  return cal;
+}
 // Guardado antes de o Supabase ler (e limpar) o endereço do link de recuperação
 const ENDERECO_INICIAL = location.hash + ' ' + location.search;
 const SUPABASE_URL = 'https://adfrybyxcamkuyewzyns.supabase.co';
@@ -727,15 +756,20 @@ function corDoEvento(ev, i){
 }
 
 const Repo = {
-  cat: null, _rdos: [], servidor: [],
+  cat: null, _rdos: [], servidor: [], cal: { feriados: {} },
   async iniciar(){
     await BD.abrir();
     this._rdos = await BD.todos('rdos') || [];
     this.cat = await BD.pegar('meta', 'catalogo') || null;
     this.servidor = await BD.pegar('meta', 'servidor') || [];
+    this.cal = await BD.pegar('meta', 'calendario') || { feriados: {} };   // 3.20: feriados das obras
     await OpsCampo.iniciar().catch(()=>{});
     try { if (navigator.storage && navigator.storage.persist) await navigator.storage.persist(); } catch (e) {}
   },
+  async atualizarCalendario(){   // 3.20: feriados das obras (nacionais são calculados no próprio app)
+    try { this.cal = await sgCarregarCalendario((this.cat?.obras || []).map(o=>o.id)); await BD.gravar('meta', this.cal, 'calendario'); } catch (e) { }
+  },
+  feriadoDe(obraId, data){ return sgDiaObra(this.cal, obraId, data).feriado; },
   temCatalogo(){ return !!(this.cat && this.cat.obras && this.cat.usuario_id===sessao?.id); },
 
   // Operador: uma função do banco devolve só as máquinas dele e o necessário
@@ -765,6 +799,7 @@ const Repo = {
       };
       this.servidor = d.rdo || [];
       await BD.gravar('meta', this.cat, 'catalogo'); await BD.gravar('meta', this.servidor, 'servidor');
+      await this.atualizarCalendario();
       return;
     }
     const res = await Promise.all([
@@ -814,6 +849,7 @@ const Repo = {
       combustiveis: ['Diesel S10','Diesel S500','Gasolina','Outro'],
     };
     await BD.gravar('meta', this.cat, 'catalogo');
+    await this.atualizarCalendario();
     await OpsCampo.carregar().catch(()=>{});   // 3.12: operadores que assinam no celular do apontador
   },
   // Lançamentos oficiais recentes: evita duplicar e traz o status de medição
@@ -1616,6 +1652,10 @@ function situacaoDia(equipId, data){
   const sv = Repo.doServidor(equipId, data, null);
   if (sv) return (sv.status_medicao && sv.status_medicao!=='nao_medido') ? { cls:'s-medido', ic:'🔒', txt:'Medido (escritório)', sistema:true } : { cls:'s-ok', ic:'✓', txt:'No sistema (escritório)', sistema:true };
   if (data > hojeISO()) return { cls:'s-futuro', ic:'', txt:'' };
+  // 3.20: feriado da obra e fim de semana sem lançamento não contam como dia faltando (3.21: sábado também)
+  const fer = Repo.feriadoDe(Repo.equipamento(equipId)?.obra_id, data);
+  if (fer) return { cls:'s-feriado', ic:'F', txt:'Feriado: '+fer };
+  { const w = new Date(data+'T12:00:00').getDay(); if (w===0 || w===6) return { cls:'s-folga', ic:'', txt: w===0 ? 'Domingo' : 'Sábado (sem lançamento)' }; }
   return { cls:'s-falta', ic:'', txt:'Falta lançar' };
 }
 function htmlSemana(termo){
@@ -1644,7 +1684,7 @@ function htmlSemana(termo){
       ${linhas}
     </div>
     <div class="sem-resumo">${faltam ? `<b>${faltam}</b> ${faltam>1?'dias faltando lançar':'dia faltando lançar'} nesta semana` : '✓ Nenhum dia faltando nesta semana'}</div>
-    <div class="sem-legenda"><span><i class="s-ok">✓</i>No sistema</span><span><i class="s-andamento">⏳</i>Em andamento</span><span><i class="s-rascunho">✎</i>Rascunho</span><span><i class="s-problema">!</i>Precisa de atenção</span><span><i class="s-medido">🔒</i>Medido</span><span><i class="s-falta"></i>Falta lançar</span><span><i class="leg-acao"></i>Precisa de você</span></div>`
+    <div class="sem-legenda"><span><i class="s-feriado">F</i>Feriado</span><span><i class="s-ok">✓</i>No sistema</span><span><i class="s-andamento">⏳</i>Em andamento</span><span><i class="s-rascunho">✎</i>Rascunho</span><span><i class="s-problema">!</i>Precisa de atenção</span><span><i class="s-medido">🔒</i>Medido</span><span><i class="s-falta"></i>Falta lançar</span><span><i class="leg-acao"></i>Precisa de você</span></div>`
     : `<div class="vazio"><div class="vazio-icone">🚜</div>${termo ? 'Nenhuma máquina com essa busca.' : ehOperador() ? 'Nenhuma máquina vinculada a você ainda.' : 'Nenhuma máquina mobilizada nesta obra.'}</div>`}`;
 }
 function tocarDiaSemana(equipId, data){
@@ -1652,6 +1692,8 @@ function tocarDiaSemana(equipId, data){
   if (st.rec) return abrirRdo(st.rec.id);
   if (st.sistema) { toast('Este dia já foi lançado pelo escritório, direto no sistema.'); return; }
   // vazio: novo lançamento já com a máquina e o dia
+  const fer = Repo.feriadoDe(Repo.equipamento(equipId)?.obra_id, data);
+  if (fer) toast('Feriado nesta obra: '+fer+'. Se a máquina não trabalhou, lance as horas como Feriado.');
   novoLancamento(); if (!rdo) return;
   rdo.data = data; aplicarMaquina(equipId); passoMax = 1; irPasso(1);
 }
@@ -2750,6 +2792,9 @@ function painelLancamento(){
   else if (r.fluxo==='aguardando_apontador' && !op) banner = `<div class="banner-info"><b>Enviado por ${esc(a.operador?.nome||r.operador)}</b><br/>Confira e assine pra levar ao sistema, ou devolva pra correção.</div>`;
   else if (r.fluxo==='aguardando_operador' && op) banner = `<div class="banner-info"><b>${esc(a.apontador?.nome||'O apontador')} lançou este dia pra você</b><br/>Confira. Se estiver certo, assine. Se não, conteste explicando o que está errado.</div>`;
   else if (r.fluxo==='rascunho') banner = `<div class="banner-trava"><b>Em correção</b>${esc(r.criado_por_id===r.responsavel_id?r.criado_por:'Outro usuário')} está corrigindo este lançamento.</div>`;
+  // 3.20: feriado da obra
+  const ferDia = r.data ? Repo.feriadoDe(r.obra_id, r.data) : null;
+  if (ferDia) banner += `<div class="banner-info"><b>📅 Feriado nesta obra: ${esc(ferDia)}</b><br/>Se a máquina não trabalhou, lance as horas como <b>Feriado</b>. O desconto segue o que foi combinado no contrato do equipamento.</div>`;
   // 3.19: dia editado no escritório (Gestão de Frota)
   const ee = r.editado_escritorio, mudEe = ee && (ee.mudancas||[]).length ? ' O que mudou: '+ee.mudancas.map(esc).join('; ')+'.' : '';
   if (ee && !ee.restaurado && r.aguardando_assinatura && !a.operador && !a.apontador) banner += `<div class="banner-info"><b>✏️ Editado no escritório por ${esc(ee.por||'—')} em ${esc(fmtHoraCompleta(ee.em))}</b><br/>${op ? 'O apontador vai conferir e assinar de novo.' : 'Confira os dados e assine de novo (botão Conferir e assinar).'}${mudEe}</div>`;
