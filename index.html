@@ -666,7 +666,7 @@
 /* =====================================================================
    CONFIGURAÇÃO — mesmo projeto Supabase do SIGECON (gestão de frota)
    ===================================================================== */
-const CONFIG = { VERSAO_APP: '3.24.0', DIAS_HISTORICO: 45, ASSINA_AQUI_SO_ADMIN: false };   // 3.12: operador assina no celular do apontador (liberado para todos os apontadores)
+const CONFIG = { VERSAO_APP: '3.24.1', DIAS_HISTORICO: 45, ASSINA_AQUI_SO_ADMIN: false };   // 3.12: operador assina no celular do apontador (liberado para todos os apontadores)
 // ══ 09/12: calendário da obra (feriados + dias de trabalho) · mesmo código no app de campo, Gestão de Frota e Medições ══
 // Feriados nacionais calculados aqui (fixos + Sexta-feira Santa). Estaduais e municipais: tabela obra_feriados.
 // Sábado e domingo sem apontamento são folga: o feriado só pesa de segunda a sexta (sábado só conta se tiver apontamento, e aí vale o lançado).
@@ -1306,11 +1306,15 @@ function avisoFranquia(r, e, comMensal){
   if (comMensal && tf==='nenhuma' && (temH || temO)) return 'Valor mensal fixo: a leitura fica só como registro. Se a cobrança for por hora ou por km, avise o administrador do sistema.';
   return '';
 }
+// Medidor em uso primeiro (o marcado como "não se aplica" vai pra baixo); empate: o da franquia
+function ordemMedidores(L, e){
+  const base = ehKm(e) ? ['km','h'] : ['h','km'], na = t=>!!(t==='h' ? L.hor_na : L.odo_na);
+  return na(base[0]) && !na(base[1]) ? [base[1], base[0]] : base;
+}
 // Linhas "Horímetro: a a b h" / "Odômetro: ..." para telas e resumos
 function linhasMedidor(r, e){
   const L = leit(r), out = [];
-  const ordem = ehKm(e) ? ['km','h'] : ['h','km'];
-  ordem.forEach(t=>{
+  ordemMedidores(L, e).forEach(t=>{
     const ini = t==='h' ? L.hor_ini : L.odo_ini, fim = t==='h' ? L.hor_fim : L.odo_fim, na = t==='h' ? L.hor_na : L.odo_na;
     if (ini!=null || fim!=null) out.push({ rot:rotUn(t), txt:`${fmtNum(ini)} a ${fmtNum(fim)} ${t}` });
     else if (na) out.push({ rot:rotUn(t), txt:'não se aplica' });
@@ -2057,7 +2061,7 @@ function passoDia(){
   const dupSistema = !dup && Repo.doServidor(rdo.equipamento_id, rdo.data, rdo);
   const L = leit(rdo), U = Repo.ultimasLeituras(rdo.equipamento_id, rdo.data);
   const avF = avisoFranquia(rdo, e, true);
-  const medidores = (ehKm(e) ? ['km','h'] : ['h','km']).map(t=>blocoMedidor(t, L, U)).join('')
+  const medidores = ordemMedidores(L, e).map(t=>blocoMedidor(t, L, U)).join('')
     + (avF ? `<div class="ajuda" style="margin-top:2px">⚠️ ${esc(avF)}</div>` : '');
   const ops = ehApontador() ? (e?.operadores||[]) : [];
   return resumoEquipHtml() + `
