@@ -118,6 +118,11 @@
   .linha2 > .campo{flex:1;min-width:0;}
   .ajuda{font-size:12px;color:var(--text3);margin:-8px 2px 14px;line-height:1.45;}
   .ajuda.alerta{color:var(--warn-txt);}
+  /* 3.24: horímetro e odômetro separados */
+  .medidor-topo{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:12px 0 6px;}
+  .medidor-topo .rotulo{margin:0;}
+  .medidor-na{display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--text3);cursor:pointer;}
+  .medidor-na input{width:18px;height:18px;margin:0;accent-color:var(--orange);}
 
   .btn{width:100%;background:var(--orange);border:none;color:#fff;font-weight:700;display:flex;align-items:center;justify-content:center;gap:8px;
     font-size:16px;min-height:52px;padding:14px;border-radius:14px;cursor:pointer;box-shadow:0 6px 16px rgba(241,90,36,.25);transition:transform .08s;}
@@ -661,7 +666,7 @@
 /* =====================================================================
    CONFIGURAÇÃO — mesmo projeto Supabase do SIGECON (gestão de frota)
    ===================================================================== */
-const CONFIG = { VERSAO_APP: '3.23.0', DIAS_HISTORICO: 45, ASSINA_AQUI_SO_ADMIN: false };   // 3.12: operador assina no celular do apontador (liberado para todos os apontadores)
+const CONFIG = { VERSAO_APP: '3.24.0', DIAS_HISTORICO: 45, ASSINA_AQUI_SO_ADMIN: false };   // 3.12: operador assina no celular do apontador (liberado para todos os apontadores)
 // ══ 09/12: calendário da obra (feriados + dias de trabalho) · mesmo código no app de campo, Gestão de Frota e Medições ══
 // Feriados nacionais calculados aqui (fixos + Sexta-feira Santa). Estaduais e municipais: tabela obra_feriados.
 // Sábado e domingo sem apontamento são folga: o feriado só pesa de segunda a sexta (sábado só conta se tiver apontamento, e aí vale o lançado).
@@ -861,7 +866,7 @@ const Repo = {
     let data;
     if (ehOperador()) data = (await this.catalogoDoOperador()).rdo;
     else {
-      const r = await sb.from('frota_rdo').select('id,obra_id,equipamento_id,data,horimetro_final,medidor_unidade,status_medicao,esc:assinaturas->editado_escritorio')
+      const r = await sb.from('frota_rdo').select('id,obra_id,equipamento_id,data,horimetro_final,medidor_unidade,horimetro_fim_lido,odometro_fim_lido,horimetro_nao_se_aplica,odometro_nao_se_aplica,status_medicao,esc:assinaturas->editado_escritorio')
         .gte('data', hojeISO(-CONFIG.DIAS_HISTORICO)).order('data', { ascending:false }).limit(5000);
       if (r.error) throw r.error; data = r.data;
     }
@@ -895,6 +900,7 @@ const Repo = {
       const { data:row, error } = await sb.from('frota_rdo').select('*').eq('id', r.frota_rdo_id).maybeSingle();
       if (error || !row) continue;
       const a = row.assinaturas || {};
+      if (r.leituras) r.leituras = leitDaLinha(row);   // 3.24: só quem já tem as leituras separadas (não mexe no código de assinaturas antigas)
       Object.assign(r, {
         obra_id:row.obra_id, operador:row.operador||'', matricula:row.matricula||'',
         horimetro_inicial:row.horimetro_inicial, horimetro_final:row.horimetro_final, medidor_unidade:row.medidor_unidade||r.medidor_unidade,
@@ -954,13 +960,21 @@ const Repo = {
       && !this._rdos.some(r=>r.frota_rdo_id===s.id && r.id!==rec?.id && r.fluxo!=='cancelado'));
   },
   lancadoNoDia(equipId, data, rec){ return !!(this.doDia(equipId, data, rec?.id) || this.doServidor(equipId, data, rec)); },
-  ultimoMedidor(equipId, antesDe){
-    const todos = [...this.rdos(), ...this.servidor].filter(r=>r.equipamento_id===equipId && r.data<antesDe && r.horimetro_final!=null)
-      .sort((a,b)=>b.data.localeCompare(a.data));
-    // 3.15: leitura de outra unidade (era horímetro e agora é odômetro, ou o contrário) não serve de leitura inicial
-    const un = unidMedidor(this.equipamento(equipId));
-    if (todos[0] && todos[0].medidor_unidade && todos[0].medidor_unidade!==un) return null;
-    return todos[0] ? { valor: todos[0].horimetro_final, data: todos[0].data, unidade: todos[0].medidor_unidade || null } : null;
+  // 3.24: último final de cada medidor (horímetro e odômetro separados) e o "não se aplica" do último dia
+  ultimasLeituras(equipId, antesDe){
+    const e = this.equipamento(equipId);
+    const regs = [
+      ...this.rdos().filter(r=>r.equipamento_id===equipId && r.data<antesDe).map(r=>({ data:r.data, L:leit(r) })),
+      ...this.servidor.filter(s=>s.equipamento_id===equipId && s.data<antesDe).map(s=>({ data:s.data, L:leitDoServidor(s, e) })),
+    ].sort((a,b)=>b.data.localeCompare(a.data));
+    const res = { h:null, km:null, hor_na:false, odo_na:false };
+    if (regs[0]) { res.hor_na = !!regs[0].L.hor_na; res.odo_na = !!regs[0].L.odo_na; }
+    for (const x of regs) {
+      if (!res.h && x.L.hor_fim!=null) res.h = { valor:x.L.hor_fim, data:x.data };
+      if (!res.km && x.L.odo_fim!=null) res.km = { valor:x.L.odo_fim, data:x.data };
+      if (res.h && res.km) break;
+    }
+    return res;
   },
   async salvar(rec, pendente){
     if (pendente!==false) { rec._pendente = true; rec.editado_em = new Date().toISOString(); }
@@ -1056,7 +1070,7 @@ const Sinc = {
         r.frota_rdo_id = await enviarParaFrotaRdo(r);
         r.fluxo = 'no_sistema'; r.erro_envio = null; r.enviado_em = new Date().toISOString();
         Repo.servidor = Repo.servidor.filter(s=>s.id!==r.frota_rdo_id);
-        Repo.servidor.push({ id:r.frota_rdo_id, obra_id:r.obra_id, equipamento_id:r.equipamento_id, data:r.data, horimetro_final:r.horimetro_final, status_medicao:'nao_medido' });
+        { const cl = camposLeitura(r); Repo.servidor.push({ id:r.frota_rdo_id, obra_id:r.obra_id, equipamento_id:r.equipamento_id, data:r.data, horimetro_final:cl.horimetro_final, medidor_unidade:cl.medidor_unidade, horimetro_fim_lido:cl.horimetro_fim_lido, odometro_fim_lido:cl.odometro_fim_lido, horimetro_nao_se_aplica:cl.horimetro_nao_se_aplica, odometro_nao_se_aplica:cl.odometro_nao_se_aplica, status_medicao:'nao_medido' }); }
         n++;
       } catch (e) {
         r.erro_envio = e.message || traduzErro(e); if (e.conflito) r.conflito = true;
@@ -1106,8 +1120,7 @@ async function enviarParaFrotaRdo(r){
   const payload = {
     obra_id:r.obra_id, equipamento_id:r.equipamento_id, data:r.data,
     operador:r.operador||null, matricula:r.matricula||null,
-    horimetro_inicial:r.horimetro_inicial, horimetro_final:r.horimetro_final,
-    medidor_unidade: r.medidor_unidade || unidMedidor(Repo.equipamento(r.equipamento_id)),   // 3.15: 'h' ou 'km', gravado junto com a leitura
+    ...camposLeitura(r),   // 3.24: leitura da medição (mesma regra do gatilho do banco) + horímetro e odômetro lidos
     ocorrencia_geral:r.ocorrencia_geral||null,
     grade:r.grade, manutencoes:r.manutencoes, abastecimentos:r.abastecimentos,
     assinaturas: Object.assign({ app_id:r.id, origem:'app-campo', versao_app:CONFIG.VERSAO_APP }, r.assinaturas, { anuladas:r.assinaturas_anuladas||[], historico:r.historico||[] }, r.editado_escritorio ? { editado_escritorio:r.editado_escritorio } : {}),
@@ -1238,6 +1251,73 @@ function idEquip(e){ return e ? (e.prefixo || e.placa || '') : ''; }
 function ehKm(e){ return e && e.tipo_franquia==='km'; }
 function rotuloMedidor(e){ return ehKm(e) ? 'Odômetro' : 'Horímetro'; }
 function unidMedidor(e){ return ehKm(e) ? 'km' : 'h'; }
+/* 3.24: horímetro e odômetro separados.
+   rdo.leituras = { hor_ini, hor_fim, odo_ini, odo_fim, hor_na, odo_na }.
+   rdo.horimetro_inicial/final continuam sendo a "leitura da medição", escolhida pela mesma regra do gatilho fc_rdo_leitura:
+   franquia km com odômetro, ou sem horímetro -> odômetro (km); senão horímetro (h). */
+const LEIT_VAZIA = { hor_ini:null, hor_fim:null, odo_ini:null, odo_fim:null, hor_na:false, odo_na:false };
+function rotUn(un){ return un==='km' ? 'Odômetro' : 'Horímetro'; }
+function unR(r, e){ return r.medidor_unidade || unidMedidor(e); }
+function _nn(v){ return v==null ? null : v; }
+function calcMedicao(L, e){
+  const temH = L.hor_ini!=null || L.hor_fim!=null, temO = L.odo_ini!=null || L.odo_fim!=null;
+  if (!temH && !temO) return { ini:null, fim:null, un:unidMedidor(e) };
+  return ((ehKm(e) && temO) || !temH) ? { ini:L.odo_ini, fim:L.odo_fim, un:'km' } : { ini:L.hor_ini, fim:L.hor_fim, un:'h' };
+}
+// Leituras de um lançamento. Lançamento antigo (sem leituras separadas), ou editado por versão antiga do app:
+// deriva da leitura da medição pela unidade gravada.
+function leit(r){
+  const hi = _nn(r.horimetro_inicial), hf = _nn(r.horimetro_final);
+  const L = r.leituras;
+  if (L) {
+    const ok = (hi==null && hf==null) || (_nn(L.odo_ini)===hi && _nn(L.odo_fim)===hf) || (_nn(L.hor_ini)===hi && _nn(L.hor_fim)===hf);
+    if (ok) return Object.assign({}, LEIT_VAZIA, L);
+  }
+  const e = Repo.equipamento(r.equipamento_id), tem = hi!=null || hf!=null;
+  return (unR(r, e)==='km') ? Object.assign({}, LEIT_VAZIA, { odo_ini:hi, odo_fim:hf, hor_na:tem })
+                            : Object.assign({}, LEIT_VAZIA, { hor_ini:hi, hor_fim:hf, odo_na:tem });
+}
+function leitDaLinha(row){
+  return { hor_ini:_nn(row.horimetro_ini_lido), hor_fim:_nn(row.horimetro_fim_lido), odo_ini:_nn(row.odometro_ini_lido), odo_fim:_nn(row.odometro_fim_lido),
+    hor_na:!!row.horimetro_nao_se_aplica, odo_na:!!row.odometro_nao_se_aplica };
+}
+// Linha da lista do servidor: versão nova traz os finais lidos; a lista do operador (ou cache antigo) só tem a leitura da medição
+function leitDoServidor(s, e){
+  if ('horimetro_fim_lido' in s || 'odometro_fim_lido' in s) return Object.assign({}, LEIT_VAZIA, leitDaLinha(s));
+  const tem = s.horimetro_final!=null;
+  return ((s.medidor_unidade || unidMedidor(e))==='km') ? Object.assign({}, LEIT_VAZIA, { odo_fim:_nn(s.horimetro_final), hor_na:tem })
+                                                        : Object.assign({}, LEIT_VAZIA, { hor_fim:_nn(s.horimetro_final), odo_na:tem });
+}
+function aplicarLeituras(r){
+  const c = calcMedicao(r.leituras, Repo.equipamento(r.equipamento_id));
+  r.horimetro_inicial = c.ini; r.horimetro_final = c.fim; r.medidor_unidade = c.un;
+}
+function camposLeitura(r){
+  const e = Repo.equipamento(r.equipamento_id), L = leit(r), c = calcMedicao(L, e);
+  return { horimetro_inicial:c.ini, horimetro_final:c.fim, medidor_unidade:c.un,
+    horimetro_ini_lido:L.hor_ini, horimetro_fim_lido:L.hor_fim, odometro_ini_lido:L.odo_ini, odometro_fim_lido:L.odo_fim,
+    horimetro_nao_se_aplica:!!L.hor_na, odometro_nao_se_aplica:!!L.odo_na };
+}
+// Aviso leve (não impede nada) quando o que foi lido não combina com a franquia do cadastro
+function avisoFranquia(r, e, comMensal){
+  const L = leit(r), temH = L.hor_ini!=null || L.hor_fim!=null, temO = L.odo_ini!=null || L.odo_fim!=null, tf = e?.tipo_franquia;
+  if (tf==='km' && temH && !temO) return 'Este equipamento é cobrado por km, mas só o horímetro foi preenchido. Confira ou avise o administrador do sistema.';
+  if (tf==='horas' && temO && !temH) return 'Este equipamento é cobrado por hora, mas só o odômetro foi preenchido. Confira ou avise o administrador do sistema.';
+  if (comMensal && tf==='nenhuma' && (temH || temO)) return 'Valor mensal fixo: a leitura fica só como registro. Se a cobrança for por hora ou por km, avise o administrador do sistema.';
+  return '';
+}
+// Linhas "Horímetro: a a b h" / "Odômetro: ..." para telas e resumos
+function linhasMedidor(r, e){
+  const L = leit(r), out = [];
+  const ordem = ehKm(e) ? ['km','h'] : ['h','km'];
+  ordem.forEach(t=>{
+    const ini = t==='h' ? L.hor_ini : L.odo_ini, fim = t==='h' ? L.hor_fim : L.odo_fim, na = t==='h' ? L.hor_na : L.odo_na;
+    if (ini!=null || fim!=null) out.push({ rot:rotUn(t), txt:`${fmtNum(ini)} a ${fmtNum(fim)} ${t}` });
+    else if (na) out.push({ rot:rotUn(t), txt:'não se aplica' });
+  });
+  if (!out.length) out.push({ rot:rotUn(unR(r, e)), txt:`${fmtNum(r.horimetro_inicial)} a ${fmtNum(r.horimetro_final)} ${unR(r, e)}` });
+  return out;
+}
 function parseNum(v){ if (v==null || v==='') return null; const n = parseFloat(String(v).replace(/\./g, String(v).includes(',') ? '' : '.').replace(',','.')); return isNaN(n) ? null : n; }
 function numParaCampo(v){ return v!=null ? String(v).replace('.',',') : ''; }
 function online(){ return navigator.onLine !== false; }
@@ -1249,7 +1329,7 @@ function juntar(...p){ return p.filter(Boolean).join(', '); }
 function novoRegistro(){
   return { id:uuid(), versao_app:CONFIG.VERSAO_APP, obra_id: ehApontador() ? Prefs.get().obra : null, equipamento_id:null, data:hojeISO(),
     operador: ehOperador() ? sessao.nome : '', matricula: ehOperador() ? (sessao.matricula||'') : '', operador_usuario_id: ehOperador() ? sessao.id : null,
-    horimetro_inicial:null, horimetro_final:null, ocorrencia_geral:'', grade:{}, manutencoes:[], abastecimentos:[], ajustes:[],
+    horimetro_inicial:null, horimetro_final:null, leituras:Object.assign({}, LEIT_VAZIA), ocorrencia_geral:'', grade:{}, manutencoes:[], abastecimentos:[], ajustes:[],
     fluxo:'rascunho', origem: sessao.papel, responsavel_id: sessao.id,
     status_medicao:'nao_medido', assinaturas:null, assinaturas_anuladas:[], historico:[], mensagem:'',
     criado_em:new Date().toISOString(), criado_por:sessao.nome, criado_por_id:sessao.id, aparelho_id:idAparelho() };
@@ -1923,14 +2003,45 @@ function aplicarMaquina(id){
   const e = Repo.equipamento(id);
   rdo.equipamento_id = id; rdo.obra_id = e.obra_id;
   if (mudou) {
-    rdo.horimetro_inicial = null; rdo.horimetro_final = null; sugerirMedidor();
+    rdo.horimetro_inicial = null; rdo.horimetro_final = null; rdo.leituras = Object.assign({}, LEIT_VAZIA); rdo.medidor_unidade = unidMedidor(e); sugerirMedidor();
     if (ehApontador() && e.operadores.length===1 && !rdo.operador) escolherOperadorVinculado(e.operadores[0].id, true);
   }
 }
 function escolherEquip(id){ aplicarMaquina(id); autosalvar(); irPasso(1); }
 function sugerirMedidor(){
-  const ult = Repo.ultimoMedidor(rdo.equipamento_id, rdo.data);
-  if (ult && rdo.horimetro_inicial==null) rdo.horimetro_inicial = ult.valor;
+  if (!rdo.equipamento_id) return;
+  const U = Repo.ultimasLeituras(rdo.equipamento_id, rdo.data), L = leit(rdo);
+  const vazio = L.hor_ini==null && L.hor_fim==null && L.odo_ini==null && L.odo_fim==null;
+  if (vazio && !L.hor_na && !L.odo_na) { L.hor_na = U.hor_na; L.odo_na = U.odo_na; }   // repete o "não se aplica" do último dia
+  if (!L.hor_na && L.hor_ini==null && U.h) L.hor_ini = U.h.valor;
+  if (!L.odo_na && L.odo_ini==null && U.km) L.odo_ini = U.km.valor;
+  rdo.leituras = L; aplicarLeituras(rdo);
+}
+function setLeitura(t, campo, valor){
+  const L = leit(rdo); L[(t==='h'?'hor_':'odo_')+campo] = parseNum(valor);
+  rdo.leituras = L; aplicarLeituras(rdo); autosalvar(); renderRdo();
+}
+function setNaoSeAplica(t, on){
+  const L = leit(rdo), p = t==='h' ? 'hor_' : 'odo_';
+  L[p+'na'] = !!on; if (on) { L[p+'ini'] = null; L[p+'fim'] = null; }
+  else { const U = Repo.ultimasLeituras(rdo.equipamento_id, rdo.data); const u = t==='h' ? U.h : U.km; if (u && L[p+'ini']==null) L[p+'ini'] = u.valor; }
+  rdo.leituras = L; aplicarLeituras(rdo); autosalvar(); renderRdo();
+}
+function blocoMedidor(t, L, U){
+  const p = t==='h' ? 'hor_' : 'odo_', ini = L[p+'ini'], fim = L[p+'fim'], na = L[p+'na'], ult = t==='h' ? U.h : U.km, rot = rotUn(t);
+  let ajuda = '';
+  if (!na) {
+    if (ini!=null && fim!=null && fim<ini) ajuda = `<div class="ajuda alerta">O ${rot.toLowerCase()} final está menor que o inicial.</div>`;
+    else if (ini!=null && ult && ini<ult.valor) ajuda = `<div class="ajuda alerta">O inicial está menor que o último final lançado (${fmtNum(ult.valor)} ${t}, ${esc(fmtData(ult.data))}).</div>`;
+    else if (ini!=null && fim!=null) ajuda = `<div class="ajuda">${fmtNum(fim-ini)} ${t} no dia.</div>`;
+    else if (ult) ajuda = `<div class="ajuda">Último final lançado: ${fmtNum(ult.valor)} ${t} (${esc(fmtData(ult.data))}).</div>`;
+  }
+  return `<div class="medidor-topo"><span class="rotulo">${rot} (${t})</span>
+      <label class="medidor-na"><input type="checkbox" ${na?'checked':''} onchange="setNaoSeAplica('${t}',this.checked)"/>Não se aplica</label></div>
+    ${na ? '' : `<div class="linha2">
+      <div class="campo"><span class="rotulo">Inicial</span><input type="text" inputmode="decimal" aria-label="${rot} inicial" value="${numParaCampo(ini)}" onchange="setLeitura('${t}','ini',this.value)"/></div>
+      <div class="campo"><span class="rotulo">Final</span><input type="text" inputmode="decimal" aria-label="${rot} final" placeholder="No fim do dia" value="${numParaCampo(fim)}" onchange="setLeitura('${t}','fim',this.value)"/></div>
+    </div>${ajuda}`}`;
 }
 function escolherOperadorVinculado(uid, silencioso){
   const e = Repo.equipamento(rdo.equipamento_id); const o = e?.operadores.find(x=>x.id===uid);
@@ -1944,14 +2055,10 @@ function passoDia(){
   const e = Repo.equipamento(rdo.equipamento_id);
   const dup = Repo.doDia(rdo.equipamento_id, rdo.data, rdo.id);
   const dupSistema = !dup && Repo.doServidor(rdo.equipamento_id, rdo.data, rdo);
-  const ult = Repo.ultimoMedidor(rdo.equipamento_id, rdo.data);
-  const rot = rotuloMedidor(e), un = unidMedidor(e);
-  const ini = rdo.horimetro_inicial, fim = rdo.horimetro_final;
-  let ajudaMed = '';
-  if (ini!=null && fim!=null && fim<ini) ajudaMed = `<div class="ajuda alerta">O final está menor que o inicial.</div>`;
-  else if (ini!=null && fim!=null) ajudaMed = `<div class="ajuda">${fmtNum(fim-ini)} ${un} no dia.</div>`;
-  else if (ult) ajudaMed = `<div class="ajuda">Último final lançado: ${fmtNum(ult.valor)} ${un} (${esc(fmtData(ult.data))}).</div>`;
-  if (ini!=null && ult && ini<ult.valor) ajudaMed = `<div class="ajuda alerta">O inicial está menor que o último final lançado (${fmtNum(ult.valor)} ${un}, ${esc(fmtData(ult.data))}).</div>`;
+  const L = leit(rdo), U = Repo.ultimasLeituras(rdo.equipamento_id, rdo.data);
+  const avF = avisoFranquia(rdo, e, true);
+  const medidores = (ehKm(e) ? ['km','h'] : ['h','km']).map(t=>blocoMedidor(t, L, U)).join('')
+    + (avF ? `<div class="ajuda" style="margin-top:2px">⚠️ ${esc(avF)}</div>` : '');
   const ops = ehApontador() ? (e?.operadores||[]) : [];
   return resumoEquipHtml() + `
     ${dup ? `<div class="banner-duplicado"><b>Essa máquina já tem lançamento nesse dia.</b><br/>Abra o existente pra não lançar duas vezes, ou escolha outra data.
@@ -1963,11 +2070,7 @@ function passoDia(){
       <div class="campo" style="flex:2"><span class="rotulo">Operador</span><input type="text" value="${esc(rdo.operador)}" ${ehOperador()?'disabled':''} autocomplete="off" autocapitalize="words" oninput="rdo.operador=this.value;rdo.operador_usuario_id=null;autosalvar()" onchange="renderRdo()"/></div>
       <div class="campo"><span class="rotulo">Matrícula</span><input type="text" inputmode="numeric" value="${esc(rdo.matricula)}" oninput="rdo.matricula=this.value;autosalvar()"/></div>
     </div>
-    <div class="linha2">
-      <div class="campo"><span class="rotulo">${rot} inicial (${un})</span><input type="text" inputmode="decimal" value="${numParaCampo(ini)}" onchange="rdo.horimetro_inicial=parseNum(this.value);rdo.medidor_unidade=unidMedidor(Repo.equipamento(rdo.equipamento_id));autosalvar();renderRdo()"/></div>
-      <div class="campo"><span class="rotulo">${rot} final (${un})</span><input type="text" inputmode="decimal" value="${numParaCampo(fim)}" placeholder="No fim do dia" onchange="rdo.horimetro_final=parseNum(this.value);rdo.medidor_unidade=unidMedidor(Repo.equipamento(rdo.equipamento_id));autosalvar();renderRdo()"/></div>
-    </div>
-    ${ajudaMed}
+    ${medidores}
     <div class="barra-acao"><button class="btn" ${dup||dupSistema?'disabled':''} onclick="irPasso(2)">Continuar para as horas</button></div>`;
 }
 
@@ -2196,28 +2299,31 @@ function verificacoes(r){
   if (!g.apontadas) av.push({ txt:'Nenhuma hora apontada.', passo:2, bloqueia:true });
   if (Repo.doDia(r.equipamento_id, r.data, r.id)) av.push({ txt:'Já existe outro lançamento dessa máquina nesse dia.', passo:1, bloqueia:true });
   else if (Repo.doServidor(r.equipamento_id, r.data, r)) av.push({ txt:'Essa máquina já tem lançamento nesse dia no sistema.', passo:1, bloqueia:true });
-  if (r.horimetro_inicial!=null && r.horimetro_final!=null && r.horimetro_final<r.horimetro_inicial) av.push({ txt:`${rotuloMedidor(e)} final menor que o inicial.`, passo:1, bloqueia:true });
+  const L = leit(r), U = Repo.ultimasLeituras(r.equipamento_id, r.data);
+  const MED = [['h', L.hor_ini, L.hor_fim, L.hor_na, U.h], ['km', L.odo_ini, L.odo_fim, L.odo_na, U.km]];
+  MED.forEach(([t,ini,fim,na])=>{ if (!na && ini!=null && fim!=null && fim<ini) av.push({ txt:`${rotUn(t)} final menor que o inicial.`, passo:1, bloqueia:true }); });
   if (g.semAtividade) av.push({ txt:`${g.semAtividade}h em atividade sem atividade ou local definidos.`, passo:2 });
   if (g.buracos) av.push({ txt:`${g.buracos}h vazias no meio do dia, entre ${HORAS[g.prim]} e ${String(g.ult+1).padStart(2,'0')}h.`, passo:2 });
-  if (r.horimetro_final==null) av.push({ txt:`${rotuloMedidor(e)} final não informado.`, passo:1 });
-  if (!ehKm(e) && r.horimetro_inicial!=null && r.horimetro_final!=null){
-    const d = r.horimetro_final - r.horimetro_inicial;
+  if (L.hor_fim==null && L.odo_fim==null && !(L.hor_na && L.odo_na)) av.push({ txt:'Leitura final não informada (horímetro ou odômetro).', passo:1 });
+  else MED.forEach(([t,ini,fim,na])=>{ if (!na && ini!=null && fim==null) av.push({ txt:`${rotUn(t)} final não informado.`, passo:1 }); });
+  if (L.hor_ini!=null && L.hor_fim!=null){
+    const d = L.hor_fim - L.hor_ini;
     if (Math.abs(d - g.ativ) > 1) av.push({ txt:`O horímetro marcou ${fmtNum(d)} h, mas foram apontadas ${g.ativ}h em atividade.`, passo:2 });
   }
-  const ult = Repo.ultimoMedidor(r.equipamento_id, r.data);
-  if (ult && r.horimetro_inicial!=null && r.horimetro_inicial<ult.valor) av.push({ txt:`Inicial menor que o último final lançado (${fmtNum(ult.valor)} ${un}).`, passo:1 });
+  MED.forEach(([t,ini,,na,ult])=>{ if (!na && ult && ini!=null && ini<ult.valor) av.push({ txt:`${rotUn(t)}: inicial menor que o último final lançado (${fmtNum(ult.valor)} ${t}).`, passo:1 }); });
+  const avF = avisoFranquia(r, e, false); if (avF) av.push({ txt:avF, passo:1 });
   if (!r.operador) av.push({ txt:'Operador não informado.', passo:1 });
   return av;
 }
 function numerosDia(r){
   r = r || rdo;
-  const e = Repo.equipamento(r.equipamento_id), g = resumoGrade(r.grade), un = unidMedidor(e);
+  const e = Repo.equipamento(r.equipamento_id), g = resumoGrade(r.grade), un = unR(r, e);
   const delta = r.horimetro_inicial!=null && r.horimetro_final!=null ? r.horimetro_final - r.horimetro_inicial : null;
   const litros = r.abastecimentos.reduce((s,a)=>s+(a.litros||0),0);
   return `<div class="numeros">
     <div class="numero destaque"><b>${g.ativ}h</b><span>em atividade</span></div>
     <div class="numero"><b>${g.apontadas-g.ativ}h</b><span>fora de atividade</span></div>
-    <div class="numero"><b>${delta!=null?fmtNum(delta)+' '+un:'—'}</b><span>no ${rotuloMedidor(e).toLowerCase()}</span></div>
+    <div class="numero"><b>${delta!=null?fmtNum(delta)+' '+un:'—'}</b><span>no ${rotUn(un).toLowerCase()}</span></div>
     <div class="numero"><b>${litros?fmtNum(litros)+' L':'—'}</b><span>abastecidos</span></div></div>`;
 }
 function detalhesDia(r){
@@ -2231,7 +2337,7 @@ function detalhesDia(r){
     <dl class="lista-def">
       <div><dt>Data</dt><dd>${esc(fmtDataCompleta(r.data))}</dd></div>
       <div><dt>Operador</dt><dd>${esc(r.operador||'—')}${r.matricula?' ('+esc(r.matricula)+')':''}</dd></div>
-      <div><dt>${rotuloMedidor(e)}</dt><dd>${fmtNum(r.horimetro_inicial)} a ${fmtNum(r.horimetro_final)} ${un}</dd></div>
+      ${linhasMedidor(r, e).map(m=>`<div><dt>${m.rot}</dt><dd>${esc(m.txt)}</dd></div>`).join('')}
       ${r.manutencoes.map(m=>`<div><dt>Quebra / manutenção</dt><dd>${esc(m.descricao)}${m.hora_inicio?' ('+esc(juntar(m.hora_inicio&&m.hora_fim?m.hora_inicio+' às '+m.hora_fim:m.hora_inicio))+')':''}</dd></div>`).join('')}
       ${r.abastecimentos.map(a=>`<div><dt>Abastecimento</dt><dd>${fmtNum(a.litros)} L ${esc(a.combustivel||'')}${a.hora?', '+esc(a.hora):''}</dd></div>`).join('')}
       ${r.ajustes.map(a=>`<div><dt>${a.tipo==='acrescimo'?'Acréscimo':'Desconto'}</dt><dd>${esc(a.descricao)}: ${fmtR$(a.valor)}</dd></div>`).join('')}
@@ -2253,7 +2359,7 @@ function passoAssinar(){
   const g = resumoGrade(rdo.grade);
   const resumo = `<div class="conferir"><b>${esc(nomeEquip(e))}</b> ${esc(idEquip(e))}<br/>${esc(fmtDataCompleta(rdo.data))}
     <ul><li><span>Em atividade</span><span>${g.ativ}h</span></li>${Object.entries(g.porEvento).filter(([n])=>n!=='Em Atividade').map(([n,h])=>`<li><span>${esc(n)}</span><span>${h}h</span></li>`).join('')}
-    <li><span>${rotuloMedidor(e)}</span><span>${fmtNum(rdo.horimetro_inicial)} a ${fmtNum(rdo.horimetro_final)} ${unidMedidor(e)}</span></li></ul></div>`;
+    ${linhasMedidor(rdo, e).map(m=>`<li><span>${m.rot}</span><span>${esc(m.txt)}</span></li>`).join('')}</ul></div>`;
   if (ehOperador()) return `<div class="passo-titulo">Assinatura</div>
     <div class="passo-desc">Confira o resumo. Depois de assinar, o lançamento vai para o apontador validar.</div>${resumo}
     <div class="nota-trilha">Ao assinar, o app registra data e hora, localização, o aparelho e um código do conteúdo. Se algo for corrigido depois, a assinatura é anulada.</div>
@@ -2329,13 +2435,13 @@ class PadAssinatura {
 function conteudoCanonico(r){
   const e = Repo.equipamento(r.equipamento_id), o = Repo.obra(r.obra_id);
   const grade = {}; HORAS.forEach(k=>{ const g = r.grade[k]; if (g && g.evento) grade[k] = [g.evento, g.atividade||'', g.local||'']; });
-  return JSON.stringify({
+  return JSON.stringify(Object.assign({
     id:r.id, obra:[r.obra_id, o?.nome||''], equipamento:[r.equipamento_id, e?.descricao||'', idEquip(e)], data:r.data,
     operador:[r.operador||'', r.matricula||''], medidor:[r.horimetro_inicial, r.horimetro_final],
     grade, manutencoes:r.manutencoes.map(m=>[m.descricao, m.hora_inicio, m.hora_fim, m.horimetro_km]),
     abastecimentos:r.abastecimentos.map(a=>[a.hora, a.combustivel, a.litros, a.horimetro_km]),
     ajustes:r.ajustes.map(a=>[a.tipo, a.descricao, a.valor]), observacao:r.ocorrencia_geral||'',
-  });
+  }, r.leituras ? { leituras:[r.leituras.hor_ini, r.leituras.hor_fim, r.leituras.odo_ini, r.leituras.odo_fim, !!r.leituras.hor_na, !!r.leituras.odo_na] } : {}));
 }
 async function sha256(txt){
   if (!(window.crypto && crypto.subtle)) throw new Error('sem_crypto');
@@ -2965,7 +3071,7 @@ async function htmlFicha(r, opts){
   const ajEsc = opts.ajustesTodos ? [] : await ajustesDoEscritorio(r).catch(()=>[]);
   const ajLista = opts.ajustesTodos ? opts.ajustesTodos.map(x=>({...x, origem:''})) : [...r.ajustes.map(x=>({...x, origem:'Campo'})), ...ajEsc.map(x=>({...x, origem:'Escritório'}))];
   const fotos = { operador: await urlDaSelfie(a0.operador?.selfie).catch(()=>null), apontador: await urlDaSelfie(a0.apontador?.selfie).catch(()=>null) };
-  const e = Repo.equipamento(r.equipamento_id), o = Repo.obra(r.obra_id), g = resumoGrade(r.grade), un = unidMedidor(e);
+  const e = Repo.equipamento(r.equipamento_id), o = Repo.obra(r.obra_id), g = resumoGrade(r.grade), un = unR(r, e);
   const a = r.assinaturas || {};
   const delta = r.horimetro_inicial!=null && r.horimetro_final!=null ? r.horimetro_final - r.horimetro_inicial : null;
   const P = (v)=>`<div class="pr">${esc(v==null||v===''?'—':v)}</div>`;
@@ -2986,8 +3092,8 @@ async function htmlFicha(r, opts){
     <div class="idb">
       <div class="idr"><div class="idc" style="flex:2.2"><span class="lbl">Tipo e modelo do equipamento</span>${P(e?.descricao)}</div><div class="idc"><span class="lbl">Código / Placa</span>${P(idEquip(e))}</div><div class="idc" style="flex:2"><span class="lbl">Fornecedor</span>${P(e ? Repo.fornecedor(e.fornecedor_id).razao_social : '')}</div></div>
       <div class="idr"><div class="idc" style="flex:2.5"><span class="lbl">Nome completo do operador / motorista</span>${P(r.operador)}</div><div class="idc"><span class="lbl">Matrícula</span>${P(r.matricula)}</div>
-        <div class="idc"><span class="lbl">${rotuloMedidor(e)} inicial</span>${P(fmtNum(r.horimetro_inicial))}</div><div class="idc"><span class="lbl">${rotuloMedidor(e)} final</span>${P(fmtNum(r.horimetro_final))}</div>
-        <div class="idc"><span class="lbl">${ehKm(e)?'Km rodados':'Horas no horímetro'}</span>${P(delta!=null?fmtNum(delta)+' '+un:'')}</div><div class="idc"><span class="lbl">Horas trabalhadas</span>${P(g.ativ+'h')}</div><div class="idc"><span class="lbl">Horas parado</span>${P((g.apontadas-g.ativ)+'h')}</div></div>
+        <div class="idc"><span class="lbl">${rotUn(un)} inicial</span>${P(fmtNum(r.horimetro_inicial))}</div><div class="idc"><span class="lbl">${rotUn(un)} final</span>${P(fmtNum(r.horimetro_final))}</div>
+        <div class="idc"><span class="lbl">${un==='km'?'Km rodados':'Horas no horímetro'}</span>${P(delta!=null?fmtNum(delta)+' '+un:'')}</div><div class="idc"><span class="lbl">Horas trabalhadas</span>${P(g.ativ+'h')}</div><div class="idc"><span class="lbl">Horas parado</span>${P((g.apontadas-g.ativ)+'h')}</div></div>
       <div class="idr"><div class="idc"><span class="lbl">Ocorrência / observação geral</span>${P(r.ocorrencia_geral)}</div></div>
     </div>
     <div class="sec">Linha do dia</div><div class="tl">${tl}</div>
@@ -3034,6 +3140,7 @@ function registroDoSistema(row, ajustes){
   const a = row.assinaturas || null;
   return { id: a?.app_id || ('rdo-'+row.id), frota_rdo_id: row.id, obra_id: row.obra_id, equipamento_id: row.equipamento_id, data: row.data,
     operador: row.operador||'', matricula: row.matricula||'', horimetro_inicial: row.horimetro_inicial, horimetro_final: row.horimetro_final,
+    medidor_unidade: row.medidor_unidade||null, leituras: ('horimetro_fim_lido' in row) ? leitDaLinha(row) : undefined,
     ocorrencia_geral: row.ocorrencia_geral||'', grade: row.grade||{}, manutencoes: row.manutencoes||[], abastecimentos: row.abastecimentos||[],
     ajustes: [], ajustesTodos: ajustes||[], assinaturas: a ? { operador:a.operador||null, apontador:a.apontador||null, recusa_operador:a.recusa_operador||null } : null,
     status_medicao: row.status_medicao || 'nao_medido' };
@@ -3066,7 +3173,9 @@ async function gerarRelatorioPeriodo(){
   finally { if (document.getElementById('rp-btn')) { btn.disabled = false; btn.textContent = 'Gerar relatório'; } }
 }
 async function htmlResumoPeriodo(regs, equipId, ini, fim, comFichas){
-  const e = Repo.equipamento(equipId), o = Repo.obra(e?.obra_id || regs[0]?.obra_id), un = unidMedidor(e);
+  const e = Repo.equipamento(equipId), o = Repo.obra(e?.obra_id || regs[0]?.obra_id);
+  // 3.24: a unidade vem de cada dia; se o período misturar horímetro e odômetro, cada célula mostra a sua
+  const uns = [...new Set(regs.map(r=>r.medidor_unidade).filter(Boolean))], misto = uns.length>1, un = uns.length===1 ? uns[0] : unidMedidor(e);
   const linhas = regs.map(r=>{
     const g = resumoGrade(r.grade);
     const delta = r.horimetro_inicial!=null && r.horimetro_final!=null ? r.horimetro_final - r.horimetro_inicial : null;
@@ -3114,12 +3223,12 @@ async function htmlResumoPeriodo(regs, equipId, ini, fim, comFichas){
       <div class="idc" style="flex:2"><span class="lbl">Locador (fornecedor)</span>${P(e ? Repo.fornecedor(e.fornecedor_id).razao_social : '')}</div>
       <div class="idc"><span class="lbl">Dias lançados</span>${P(regs.length+' de '+totalDias)}</div></div></div>
     <div class="sec">2. Dias do período</div>
-    <table class="tg resumo"><thead><tr><th>Dia</th><th>Operador</th><th class="n">${rotuloMedidor(e)}</th><th class="n">${ehKm(e)?'Km':'Horas hor.'}</th><th class="n">Em ativ.</th><th>Fora de atividade</th><th class="n">Acrésc.</th><th class="n">Desc.</th><th class="c">Oper.</th><th class="c">Apont.</th></tr></thead>
+    <table class="tg resumo"><thead><tr><th>Dia</th><th>Operador</th><th class="n">${misto?'Leitura':rotUn(un)}</th><th class="n">${misto?'Diferença':un==='km'?'Km':'Horas hor.'}</th><th class="n">Em ativ.</th><th>Fora de atividade</th><th class="n">Acrésc.</th><th class="n">Desc.</th><th class="c">Oper.</th><th class="c">Apont.</th></tr></thead>
     <tbody>${linhas.map(l=>{ const fn = ferDe(l.r.data); return `<tr class="${(fn || fdsDe(l.r.data)) ? 'lin-fds' : ''}"><td style="white-space:nowrap">${fmtDataCurta(l.r.data).slice(0,5)} ${semana(l.r.data)}</td><td>${esc(l.r.operador||'—')}</td>
-      <td class="n" style="white-space:nowrap">${fmtNum(l.r.horimetro_inicial)} → ${fmtNum(l.r.horimetro_final)}</td><td class="n">${l.delta!=null?fmtNum(l.delta):'—'}</td>
+      <td class="n" style="white-space:nowrap">${fmtNum(l.r.horimetro_inicial)} → ${fmtNum(l.r.horimetro_final)}${misto?' '+(l.r.medidor_unidade||un):''}</td><td class="n">${l.delta!=null?fmtNum(l.delta)+(misto?' '+(l.r.medidor_unidade||un):''):'—'}</td>
       <td class="n"><b>${l.g.ativ}h</b></td><td>${esc(parada(l.g))}</td><td class="n">${l.acr?fmtR$(l.acr):'—'}</td><td class="n">${l.des?fmtR$(l.des):'—'}</td>
       <td class="c">${l.op}</td><td class="c">${l.ap}</td></tr>`; }).join('')}</tbody>
-    <tfoot><tr><td colspan="3"><b>Totais</b></td><td class="n"><b>${fmtNum(tot.delta)}</b></td><td class="n"><b>${tot.ativ}h</b></td><td>${tot.apont-tot.ativ}h fora de atividade</td><td class="n"><b>${fmtR$(tot.acr)}</b></td><td class="n"><b>${fmtR$(tot.des)}</b></td><td colspan="2"></td></tr></tfoot></table>
+    <tfoot><tr><td colspan="3"><b>Totais</b></td><td class="n"><b>${misto?'—':fmtNum(tot.delta)}</b></td><td class="n"><b>${tot.ativ}h</b></td><td>${tot.apont-tot.ativ}h fora de atividade</td><td class="n"><b>${fmtR$(tot.acr)}</b></td><td class="n"><b>${fmtR$(tot.des)}</b></td><td colspan="2"></td></tr></tfoot></table>
     <div class="tl-leg" style="margin-top:4px">${Object.entries(tot.ev).sort((a,b)=>b[1]-a[1]).map(([n,h])=>`<span><i style="background:${corEvento(n)}"></i>${esc(n)}: ${h}h</span>`).join('')}</div>
     <div class="leg-bloco">
     <div class="leg-dias"><span><i style="background:#f0f0f0"></i>Sábado, domingo e feriado</span>${ferPeriodo.length ? `<span><b>Feriados no período:</b> ${esc(ferPeriodo.join('; '))}.</span>` : ''}</div>
